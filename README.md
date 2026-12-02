@@ -1,11 +1,14 @@
-# pod-server（Pod 中继）
+# dsh-podchat-server（Pod 中继）
+
+> 仓库：<https://github.com/North40404/dsh-podchat-server>
+> 克隆：`git clone https://github.com/North40404/dsh-podchat-server.git`
 
 Pod 的服务端：**账号、联系人、群、消息漫游、文件、资料同步**都在这里。
 客户端（Pod App）和桥接（dsh-podbridge）都只跟它对，彼此不需要能直连。
 
 ```
 Pod App  ──┐
-           ├──►  pod-server（中继）  ──► 磁盘（账号 / 漫游 / 文件）
+           ├──►  dsh-podchat-server（中继）  ──► 磁盘（账号 / 漫游 / 文件）
 dsh-podbridge ──┘        ▲
                          └── 按 chatId → 账号 → 在线桥接连接 路由
 ```
