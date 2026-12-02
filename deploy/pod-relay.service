@@ -1,0 +1,17 @@
+[Unit]
+Description=Pod Relay (Pod 中继)
+After=network.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pod-relay
+ExecStart=/usr/bin/node bin/relay.mjs --port 8800 --data-dir /var/lib/pod-relay
+Restart=always
+RestartSec=3
+# 日志走 journald，查看：journalctl -u pod-relay -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

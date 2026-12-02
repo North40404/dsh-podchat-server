@@ -1,0 +1,19 @@
+{
+  "serverName": "家里",
+  "port": 8800,
+  "host": "0.0.0.0",
+  "dataDir": "./data",
+  "adminKey": "",
+  "allowRegistration": true,
+  "serverPassword": null,
+  "registrationPerIpPerDay": 5,
+  "loginPerIpPerMinute": 5,
+  "trustProxy": false,
+  "fileMaxBytes": 104857600,
+  "fileBufferBytes": 10485760,
+  "fileBufferTtlMs": 3600000,
+  "roaming": {
+    "days": 7,
+    "messages": 500
+  }
+}

@@ -1,0 +1,11 @@
+# 运行时数据：账号、联系人、群、漫游、文件
+data/
+
+# 本机配置：含 serverPassword / adminKey，绝不提交
+relay.json
+
+# 日志
+*.log
+
+# 依赖
+node_modules/

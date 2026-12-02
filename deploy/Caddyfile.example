@@ -1,0 +1,27 @@
+# Pod 中继反向代理配置（Caddy）
+# 用法：把 example.com 换成你的域名后，放到 /etc/caddy/Caddyfile
+#
+# 前提：
+#   1. 域名已备案（国内服务器 80/443 需要备案）
+#   2. 域名 A 记录指向这台服务器
+#   3. 中继只监听 127.0.0.1:8800（见 README「方案 A」）
+#
+# 证书由 Caddy 自动申请与续期（Let's Encrypt）。
+
+example.com {
+    reverse_proxy 127.0.0.1:8800
+
+    # SSE 长连接：不要缓冲，超时放宽
+    @events path /events
+    reverse_proxy @events 127.0.0.1:8800 {
+        flush_interval -1
+    }
+
+    encode gzip
+}
+
+# ── 没有备案、只能用 8443 时，改成这样 ──────────────────────────
+# example.com:8443 {
+#     tls /etc/caddy/cert.pem /etc/caddy/key.pem
+#     reverse_proxy 127.0.0.1:8800
+# }
