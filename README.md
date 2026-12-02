@@ -3,6 +3,14 @@
 > 仓库：<https://github.com/North40404/dsh-podchat-server>
 > 克隆：`git clone https://github.com/North40404/dsh-podchat-server.git`
 
+## 三个仓库的关系
+
+| 仓库 | 角色 | 地址 |
+|---|---|---|
+| **dsh-podchat-server**（本仓库） | 中继：账号、联系人、群、漫游、文件（唯一权威） | <https://github.com/North40404/dsh-podchat-server> |
+| **dsh-podapp** | 客户端：手机 / 网页 / Windows | <https://github.com/North40404/dsh-podapp> |
+| **dsh-podbridge** | 桥接：把 Pod 消息接进 DSH 会话 | <https://github.com/North40404/dsh-podbridge> |
+
 Pod 的服务端：**账号、联系人、群、消息漫游、文件、资料同步**都在这里。
 客户端（Pod App）和桥接（dsh-podbridge）都只跟它对，彼此不需要能直连。
 
