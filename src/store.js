@@ -29,6 +29,8 @@ export function isGroupId(chatId) {
 export function defaultGroupRules() {
   return {
     trigger: 'mention-only',
+    // 是否允许 agent 的发言唤醒其他 agent（默认 false，防自激；开了要自己承担循环风险）
+    allowAgentTrigger: false,
     exceptions: { mode: 'all', members: [] },
     limits: {
       roundBudget: 3,
@@ -51,6 +53,8 @@ export function normalizeGroupRules(input, base = defaultGroupRules()) {
   const srcLimits = src.limits && typeof src.limits === 'object' ? src.limits : {}
   return {
     trigger: typeof src.trigger === 'string' ? src.trigger : base.trigger,
+    allowAgentTrigger:
+      typeof src.allowAgentTrigger === 'boolean' ? src.allowAgentTrigger : base.allowAgentTrigger,
     exceptions: {
       mode: typeof srcExceptions.mode === 'string' ? srcExceptions.mode : base.exceptions.mode,
       members: Array.isArray(srcExceptions.members)

@@ -1119,7 +1119,9 @@ export function createRelay({
 
     const frame = { kind: 'msg', message }
     for (const conn of conns.values()) {
-      if (conn.key === senderKey) continue
+      // 只跳过发送方那台 app 设备（它已本地渲染）。
+      // 桥接必须收到同账号其它 agent 的消息，否则同群的两个 agent 互相看不见。
+      if (conn.role === 'app' && conn.key === senderKey) continue
       if (conn.role === 'app') {
         if (accountIds.has(conn.accountId)) writeEvent(conn.res, frame)
       } else if (conn.role === 'bridge') {

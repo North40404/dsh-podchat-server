@@ -196,6 +196,7 @@ test('建群：g20000001 起号、群主自动入群、默认规则、/sync 带 
     // 默认规则原样带走：触发策略、例外、限额
     assert.deepEqual(group.rules, {
       trigger: 'mention-only',
+  allowAgentTrigger: false,
       exceptions: { mode: 'all', members: [] },
       limits: {
       roundBudget: 3,
@@ -484,6 +485,10 @@ test('桥接用 senderChatId 发群消息；缺 senderChatId 400，不在群里 
     )
     assert.equal(notMember.status, 403)
     assert.equal(notMember.body.code, 'not_member')
+
+    // 桥接也会收到同账号其它 agent 的回显（同群互唤醒需要），先消费掉这条
+    const echo = await nextKind(bridge, 'msg')
+    assert.equal(echo.message.sender.type, 'agent')
 
     // 桥接收到群里别人（app）的消息
     await post(base, '/send', { kind: 'msg', chatId: groupId, text: '人说的' }, owner.appToken)
