@@ -196,7 +196,8 @@ test('建群：g20000001 起号、群主自动入群、默认规则、/sync 带 
     // 默认规则原样带走：触发策略、例外、限额
     assert.deepEqual(group.rules, {
       trigger: 'mention-only',
-  allowAgentTrigger: false,
+      allowAgentTrigger: false,
+      agentWakeMode: 'off',
       exceptions: { mode: 'all', members: [] },
       limits: {
       roundBudget: 3,
