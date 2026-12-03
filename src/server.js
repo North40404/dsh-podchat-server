@@ -19,6 +19,15 @@ const VERSION = (() => {
     return '0.0.0'
   }
 })()
+
+// 极简首页（备案号 + 一句说明）。文件缺失时退化成一行文本，不影响中继功能。
+const LANDING_HTML = (() => {
+  try {
+    return fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
+  } catch {
+    return '<!doctype html><meta charset="utf-8"><title>Pod</title><p>Pod Relay</p>'
+  }
+})()
 const JSON_LIMIT = 1 << 20
 const TEXT_LIMIT = 4000
 /** 头像：解码后上限 200 KB；data URL 的 base64 部分约 4/3，留一点余量先拦 */
@@ -195,6 +204,11 @@ export function createRelay({
     const url = new URL(req.url ?? '/', 'http://relay.local')
     const p = url.pathname
 
+    if (req.method === 'GET' && p === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+      res.end(LANDING_HTML)
+      return
+    }
     if (req.method === 'GET' && p === '/info') return onInfo(req, res)
     if (req.method === 'POST' && p === '/register') return onRegister(req, res)
     if (req.method === 'POST' && p === '/bridge/register') return onBridgeRegister(req, res)
