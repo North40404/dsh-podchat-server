@@ -1,6 +1,6 @@
 {
   "name": "pod-relay",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Pod 中继：账号、发号、路由、漫游（协议见 docs/podbridge-协议-v2.md）",

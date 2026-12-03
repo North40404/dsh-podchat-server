@@ -23,7 +23,7 @@ dsh-podbridge ──┘        ▲
 
 没有内置 TLS，**默认就是明文 HTTP**——公网部署必须先看[安全](#安全默认-http必须加密)。
 
-当前版本 **0.1.0**；协议见 `dsh-podbridge` 仓库的 `docs/podbridge-协议-v2.md`。
+版本号以 `package.json` 为准（`/info` 的 `version` 自动跟随）；协议见 `dsh-podbridge` 仓库的 `docs/podbridge-协议-v2.md`。
 
 ---
 

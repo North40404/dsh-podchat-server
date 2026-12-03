@@ -11,7 +11,14 @@ import { createFileStore, cleanFileName, decodeFileName, formatBytes } from './f
 import { createCloudFileStore } from './cloud-files.js'
 import { newToken, tokenKey } from './auth.js'
 
-const VERSION = '0.1.0'
+// 版本号以 package.json 为准，发版只改一处，/info 自动跟随
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 const JSON_LIMIT = 1 << 20
 const TEXT_LIMIT = 4000
 /** 头像：解码后上限 200 KB；data URL 的 base64 部分约 4/3，留一点余量先拦 */
