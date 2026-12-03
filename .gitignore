@@ -9,3 +9,6 @@ relay.json
 
 # 依赖
 node_modules/
+
+# 备案页/自定义首页只放本机，不进仓库
+public/
