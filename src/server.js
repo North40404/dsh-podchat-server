@@ -20,7 +20,7 @@ const VERSION = (() => {
   }
 })()
 
-// 极简首页（备案号 + 一句说明）。文件缺失时退化成一行文本，不影响中继功能。
+// 极简首页（可选，放 public/index.html）。文件缺失时退化成一行文本，不影响中继功能。
 const LANDING_HTML = (() => {
   try {
     return fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
