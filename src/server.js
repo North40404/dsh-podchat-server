@@ -20,7 +20,7 @@ const VERSION = (() => {
   }
 })()
 
-// 极简首页（可选，放 public/index.html）。文件缺失时退化成一行文本，不影响中继功能。
+// 根路径首页：可选，读安装目录的 public/index.html；没有就退化成一行文本。
 const LANDING_HTML = (() => {
   try {
     return fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8')
@@ -28,6 +28,7 @@ const LANDING_HTML = (() => {
     return '<!doctype html><meta charset="utf-8"><title>Pod</title><p>Pod Relay</p>'
   }
 })()
+
 const JSON_LIMIT = 1 << 20
 const TEXT_LIMIT = 4000
 /** 头像：解码后上限 200 KB；data URL 的 base64 部分约 4/3，留一点余量先拦 */
