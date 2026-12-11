@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { createStore, isGroupId, normalizeGroupRules } from './store.js'
 import { createFileStore, cleanFileName, decodeFileName, formatBytes } from './files.js'
-import { createCloudFileStore } from './cloud-files.js'
+import { createDriveStore } from './drive.js'
 import { newToken, tokenKey } from './auth.js'
 
 // 版本号以 package.json 为准，发版只改一处，/info 自动跟随
@@ -51,17 +51,16 @@ class RelayError extends Error {
   }
 }
 
+/** 区分「字段没出现」和「字段出现但值为 null」：改资料/移动文件都靠它。 */
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+}
+
 /**
  * @param {{ config: object, log?: (msg: string) => void, now?: () => number,
- *           fileDeleteDelayMs?: number, cloudSweepEveryMs?: number }} opts
+ *           fileDeleteDelayMs?: number }} opts
  */
-export function createRelay({
-  config,
-  log = () => {},
-  now = () => Date.now(),
-  fileDeleteDelayMs,
-  cloudSweepEveryMs,
-}) {
+export function createRelay({ config, log = () => {}, now = () => Date.now(), fileDeleteDelayMs }) {
   const store = createStore(config.dataDir, {
     roaming: config.roaming,
     // 测试/嵌入时可能只给 roaming：群默认跟私聊一致
@@ -75,14 +74,8 @@ export function createRelay({
     // 测试要能在几十毫秒内看到「下载后真删」，所以留一个可注入的延迟；生产默认 5 分钟
     deleteDelayMs: fileDeleteDelayMs,
   })
-  // 云端群文件：用户主动传进群的长期文件，固定 30 天，不跟消息窗口走
-  const cloudStore = createCloudFileStore({
-    dir: config.dataDir,
-    config,
-    now,
-    log,
-    sweepEveryMs: cloudSweepEveryMs,
-  })
+  // 账号网盘（协议 3）：元数据在 SQLite（data/drive.db），字节在 data/drive/<accountId>/
+  const driveStore = createDriveStore({ dir: config.dataDir, config, now, log })
 
   /** id -> { id, res, accountId, role, key } */
   const conns = new Map()
@@ -193,8 +186,11 @@ export function createRelay({
   async function handle(req, res) {
     // WebView 跨域
     res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, x-file-name, x-file-scope')
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, x-file-name, x-file-scope, x-folder-id, x-uploader-chat-id',
+    )
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS')
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition')
     if (req.method === 'OPTIONS') {
       res.writeHead(204)
@@ -233,6 +229,45 @@ export function createRelay({
 
     const fileRoute = /^\/files\/([^/]+)$/.exec(p)
     if (req.method === 'GET' && fileRoute) return onDownload(req, res, url, fileRoute[1])
+
+    // 账号网盘（协议 3）：列表 / 文件夹 / 上传 / import / 文件读写
+    const driveRoute = /^\/accounts\/([^/]+)\/drive$/.exec(p)
+    if (req.method === 'GET' && driveRoute) {
+      return onDriveList(req, res, url, decodeURIComponent(driveRoute[1]))
+    }
+
+    const driveFoldersRoute = /^\/accounts\/([^/]+)\/drive\/folders$/.exec(p)
+    if (req.method === 'POST' && driveFoldersRoute) {
+      return onDriveCreateFolder(req, res, decodeURIComponent(driveFoldersRoute[1]))
+    }
+
+    const driveFolderRoute = /^\/accounts\/([^/]+)\/drive\/folders\/([^/]+)$/.exec(p)
+    if (driveFolderRoute) {
+      const accountId = decodeURIComponent(driveFolderRoute[1])
+      // 文件夹 id 留给 handler 自己解码：坏转义要回 404，不是 500
+      const rawFolderId = driveFolderRoute[2]
+      if (req.method === 'PATCH') return onDriveUpdateFolder(req, res, accountId, rawFolderId)
+      if (req.method === 'DELETE') return onDriveDeleteFolder(req, res, url, accountId, rawFolderId)
+    }
+
+    const driveImportRoute = /^\/accounts\/([^/]+)\/drive\/import$/.exec(p)
+    if (req.method === 'POST' && driveImportRoute) {
+      return onDriveImport(req, res, decodeURIComponent(driveImportRoute[1]))
+    }
+
+    const driveFilesRoute = /^\/accounts\/([^/]+)\/drive\/files$/.exec(p)
+    if (req.method === 'POST' && driveFilesRoute) {
+      return onDriveUpload(req, res, decodeURIComponent(driveFilesRoute[1]))
+    }
+
+    const driveFileRoute = /^\/accounts\/([^/]+)\/drive\/files\/([^/]+)$/.exec(p)
+    if (driveFileRoute) {
+      const accountId = decodeURIComponent(driveFileRoute[1])
+      const rawFileId = driveFileRoute[2]
+      if (req.method === 'GET') return onDriveDownload(req, res, url, accountId, rawFileId)
+      if (req.method === 'PATCH') return onDriveUpdateFile(req, res, accountId, rawFileId)
+      if (req.method === 'DELETE') return onDriveDeleteFile(req, res, accountId, rawFileId)
+    }
 
     // 群：列表 / 建群
     const groupsRoute = /^\/accounts\/([^/]+)\/groups$/.exec(p)
@@ -296,25 +331,6 @@ export function createRelay({
       )
     }
 
-    // 云端群文件（P4.3）：用户主动传进群的长期文件，固定 30 天、不跟消息走
-    const cloudFilesRoute = /^\/accounts\/([^/]+)\/groups\/([^/]+)\/files$/.exec(p)
-    if (cloudFilesRoute) {
-      const accountId = decodeURIComponent(cloudFilesRoute[1])
-      const groupId = decodeURIComponent(cloudFilesRoute[2])
-      if (req.method === 'POST') return onCloudUpload(req, res, accountId, groupId)
-      if (req.method === 'GET') return onCloudList(req, res, accountId, groupId)
-    }
-
-    const oneCloudFileRoute = /^\/accounts\/([^/]+)\/groups\/([^/]+)\/files\/([^/]+)$/.exec(p)
-    if (oneCloudFileRoute) {
-      const accountId = decodeURIComponent(oneCloudFileRoute[1])
-      const groupId = decodeURIComponent(oneCloudFileRoute[2])
-      // fileId 留给 handler 自己解码：坏转义要回 404，不是 500
-      const rawFileId = oneCloudFileRoute[3]
-      if (req.method === 'GET') return onCloudDownload(req, res, url, accountId, groupId, rawFileId)
-      if (req.method === 'DELETE') return onCloudDelete(req, res, accountId, groupId, rawFileId)
-    }
-
     // 单个群：只有 DELETE（owner 解散，软删）
     const oneGroupRoute = /^\/accounts\/([^/]+)\/groups\/([^/]+)$/.exec(p)
     if (req.method === 'DELETE' && oneGroupRoute) {
@@ -367,7 +383,8 @@ export function createRelay({
   function onInfo(req, res) {
     sendJson(res, 200, {
       ok: true,
-      protocol: 2,
+      // 协议 3：账号网盘（新增 /accounts/:id/drive/*；群文件接口删除）
+      protocol: 3,
       name: config.serverName,
       version: VERSION,
       passwordRequired: Boolean(config.serverPassword),
@@ -451,6 +468,13 @@ export function createRelay({
 
     const accountId = auth.accountId
     if (!store.deleteAccount(accountId)) throw new RelayError(401, 'invalid_token', '凭证无效')
+
+    // 网盘是账号的长期数据，注销要连元数据和磁盘文件一起清；失败不挡注销，只记日志
+    try {
+      driveStore.removeAccount(accountId)
+    } catch (err) {
+      log(`清理账号网盘失败（${accountId}）：${err.message}`)
+    }
 
     // 数据已清，再把在线连接推 closed 断开（kickAccount 只碰连接，不动数据）
     kickAccount(accountId, 'account_deleted')
@@ -1009,7 +1033,7 @@ export function createRelay({
     }
 
     const text = typeof body.text === 'string' ? body.text : ''
-    const attachments = normalizeAttachments(body.attachments)
+    const attachments = normalizeAttachments(body.attachments, auth)
     if (!text && !attachments.length) throw new RelayError(400, 'empty_message', '空消息')
     if (text.length > TEXT_LIMIT) throw new RelayError(400, 'text_too_long', '正文超长')
 
@@ -1085,7 +1109,7 @@ export function createRelay({
     }
 
     const text = typeof body.text === 'string' ? body.text : ''
-    const attachments = normalizeAttachments(body.attachments)
+    const attachments = normalizeAttachments(body.attachments, auth)
     if (!text && !attachments.length) throw new RelayError(400, 'empty_message', '空消息')
     if (text.length > TEXT_LIMIT) throw new RelayError(400, 'text_too_long', '正文超长')
 
@@ -1155,23 +1179,49 @@ export function createRelay({
   /**
    * 附件元信息补齐：客户端可能只发 id（老版本就这样），
    * 但漫游要存 name/size/mime——别的设备从历史里拉时才显示得出文件名和大小。
+   *
+   * 协议 3 起附件 id 可能是网盘文件（分享到会话）：先查聊天缓冲，再查网盘。
+   * 网盘文件必须是**自己账号**的，不能拿别人盘里的 id 发出去；
+   * 元信息也以中继为准（客户端声明的不算，免得分享卡片显示假名字）。
    */
-  function normalizeAttachments(rawList) {
+  function normalizeAttachments(rawList, auth) {
     const list = Array.isArray(rawList) ? rawList : []
     return list
       .map((item) => {
         const id = String(item?.id ?? item ?? '').trim()
         if (!id) return null
+        // 语音消息的时长是录音端记的，中继不解析音频，原样保留（没有就不带这个字段）
+        const duration =
+          Number.isFinite(Number(item?.duration)) && item?.duration != null
+            ? { duration: Number(item.duration) }
+            : {}
+
         const meta = fileStore.get(id)
+        if (meta) {
+          return {
+            id,
+            name: String(item?.name ?? meta.name ?? ''),
+            size: Number(item?.size ?? meta.size ?? 0),
+            mime: String(item?.mime ?? meta.mime ?? 'application/octet-stream'),
+            ...duration,
+          }
+        }
+
+        const driveRow = driveStore.getRawFile(id)
+        if (driveRow) {
+          if (auth && driveRow.account_id !== auth.accountId) {
+            throw new RelayError(403, 'forbidden_owner', '不能分享别人网盘里的文件')
+          }
+          return { id, name: driveRow.name, size: Number(driveRow.size), mime: driveRow.mime }
+        }
+
+        // 既不在聊天缓冲也不在网盘：保持老行为（原样存客户端给的元信息）
         return {
           id,
-          name: String(item?.name ?? meta?.name ?? ''),
-          size: Number(item?.size ?? meta?.size ?? 0),
-          mime: String(item?.mime ?? meta?.mime ?? 'application/octet-stream'),
-          // 语音消息的时长是录音端记的，中继不解析音频，原样保留（没有就不带这个字段）
-          ...(Number.isFinite(Number(item?.duration)) && item?.duration != null
-            ? { duration: Number(item.duration) }
-            : {}),
+          name: String(item?.name ?? ''),
+          size: Number(item?.size ?? 0),
+          mime: String(item?.mime ?? 'application/octet-stream'),
+          ...duration,
         }
       })
       .filter(Boolean)
@@ -1264,6 +1314,7 @@ export function createRelay({
   /**
    * 下载：GET /files/<id>[?token=]
    *
+   * 两个 store 一起服务：先查聊天缓冲（老消息附件），再查网盘（分享到会话的网盘文件）。
    * 缓冲文件下载后不立刻删：同账号其他设备可能正排队拉它。
    * 先标 downloadedAt，5 分钟后再真删（时间到点删磁盘 + 元数据）。
    */
@@ -1278,7 +1329,11 @@ export function createRelay({
     }
 
     const row = fileStore.get(id)
-    if (!row) throw new RelayError(404, 'file_not_found', '文件不存在')
+    if (!row) {
+      // 协议 3：聊天缓冲里没有就查网盘——分享到会话的网盘文件也走 /files/:id
+      sendDriveFile(res, auth, id)
+      return
+    }
     if (row.ownerAccountId !== auth.accountId) throw new RelayError(403, 'forbidden_owner', '不属于你的文件')
 
     if (row.buffered && now() > row.expiresAt) {
@@ -1298,12 +1353,19 @@ export function createRelay({
       fileStore.scheduleDelete(id)
     }
 
+    streamBlob(res, blob, row, '文件')
+  }
+
+  /**
+   * 下载共用：聊天缓冲、网盘文件（/files/:id 的第二条路、/drive/files/:id）都从这里发。
+   * 客户端提前断开时别让 fd 悬着（Windows 上会挡住后面的删除）。
+   */
+  function streamBlob(res, blob, row, label) {
     const stream = fs.createReadStream(blob)
     stream.on('error', (err) => {
-      log(`读取文件失败（${id}）：${err.message}`)
+      log(`读取${label}失败（${row.id}）：${err.message}`)
       res.destroy()
     })
-    // 客户端提前断开时别让 fd 悬着（Windows 上会挡住后面的删除）
     res.on('close', () => stream.destroy())
 
     res.writeHead(200, {
@@ -1317,150 +1379,250 @@ export function createRelay({
   }
 
   /**
+   * /files/:id 的网盘分支：分享到会话的网盘文件走这里下载。
+   * 不产生副本、不删文件（和聊天缓冲的 TTL 逻辑无关）；网盘删除后这里就是 404。
+   */
+  function sendDriveFile(res, auth, id) {
+    const row = driveStore.getRawFile(id)
+    if (!row) throw new RelayError(404, 'file_not_found', '文件不存在')
+    if (row.account_id !== auth.accountId) throw new RelayError(403, 'forbidden_owner', '不属于你的文件')
+
+    const blob = driveStore.pathOfRow(row)
+    if (!blob || !fs.existsSync(blob)) {
+      // 元数据还在、文件没了：顺手清掉幽灵行
+      driveStore.forgetFile(id)
+      throw new RelayError(404, 'file_not_found', '文件不存在')
+    }
+    streamBlob(res, blob, row, '网盘文件')
+  }
+
+  /**
    * x-file-name 是 URL 编码的；客户端直接发原文也认（浏览器会自动编码，别的地方不一定）。
-   * 名字清理/解码在 files.js，聊天附件与云端群文件共用同一份规则。
+   * 名字清理/解码在 files.js，聊天附件与网盘文件共用同一份规则。
    */
   function fileNameOf(headerValue) {
     return decodeFileName(String(headerValue ?? '')).trim()
   }
 
-  // ── 云端群文件（P4.3）──────────────────────────────────
+  // ── 网盘（协议 3）──────────────────────────────────────
 
   /**
-   * 云端群文件 = 用户主动传进群里的长期文件（像 QQ 群文件）。
+   * 账号网盘 = 以 relay accountId 为单位的长期文件柜（方案 docs/pod-app/网盘功能方案.md）。
    *
-   * 和「聊天里发的附件」最大的区别是生命周期：这里不跟消息条数/漫游窗口走，
-   * 固定 groupCloudFileTtlDays（默认 30）天过期；群解散时也不立刻删，
-   * 留到 expiresAt 自然清理（数据多保留一阵）。
+   * 和「聊天里发的附件」是两套存储：附件跟消息走（漫游窗口挤掉就删、缓冲文件 TTL），
+   * 网盘文件长期保留、手动删除；聊天附件只能通过 /drive/import 主动复制一份进来。
    *
-   * 三道关：app token（agent 不参与这种「人来管理」的东西）、路径上的 accountId
-   * 对上 token、token 是本群成员。读接口允许已解散的群（文件还要能取走），
-   * 写接口（上传/删除）只认活着的群。
+   * 权限只有一条：路径里的 :acc 必须等于 token 的账号（和现有 /accounts/:acc/* 一致）。
+   * 同账号的 app 与 bridge token 读写同一个盘；u1 / u2 完全隔离。
    */
-  function requireCloudMember(auth, accountId, groupId, { allowDeleted = false } = {}) {
-    if (auth.role !== 'app') throw new RelayError(403, 'forbidden_role', '只有 app 能访问群文件')
+
+  /** 所有 drive 路由第一关：路径账号就是 token 账号。 */
+  function requireOwnAccount(auth, accountId) {
     if (auth.accountId !== accountId) throw new RelayError(403, 'forbidden_owner', '不属于你的账号')
-    const group = store.getGroup(groupId)
-    if (!group) throw new RelayError(404, 'group_not_found', '群不存在')
-    if (group.deletedAt && !allowDeleted) throw new RelayError(404, 'group_not_found', '群不存在')
-    if (!store.isGroupMember(group, auth.accountId)) {
-      throw new RelayError(403, 'not_member', '不是群成员')
-    }
-    return group
   }
 
-  /** 上传：POST /accounts/:id/groups/:groupId/files，body 是裸字节，文件名走 x-file-name。 */
-  async function onCloudUpload(req, res, accountId, groupId) {
+  /**
+   * 上传者记谁：app 记 accountId；bridge 可选带 x-uploader-chat-id（属于该账号时记 chatId），
+   * 不带就落 accountId——桥接本轮不改，字段先支持起来，以后 B-002 直接能用。
+   */
+  function driveUploaderOf(auth, req) {
+    if (auth.role === 'bridge') {
+      const chatId = String(req.headers['x-uploader-chat-id'] ?? '').trim()
+      if (chatId) {
+        const contact = store.contactByChatId(chatId)
+        if (!contact || contact.accountId !== auth.accountId) {
+          throw new RelayError(403, 'forbidden_owner', '这个 chatId 不属于你的账号')
+        }
+        return chatId
+      }
+    }
+    return auth.accountId
+  }
+
+  /** 路径里的 id 可能带坏转义：解不出来当不存在（404），不是 500。 */
+  function decodePathId(raw, code, message) {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      throw new RelayError(404, code, message)
+    }
+  }
+
+  /** 列表：GET /accounts/:acc/drive?folder=&q=&cursor=&limit= */
+  function onDriveList(req, res, url, accountId) {
     const auth = requireAuth(req)
-    requireCloudMember(auth, accountId, groupId)
+    requireOwnAccount(auth, accountId)
+
+    const result = driveStore.list({
+      accountId,
+      folderId: url.searchParams.get('folder'),
+      q: url.searchParams.get('q') ?? '',
+      cursor: url.searchParams.get('cursor'),
+      limit: url.searchParams.get('limit') ?? undefined,
+    })
+    sendJson(res, 200, { ok: true, ...result })
+  }
+
+  /** 新建文件夹：POST /accounts/:acc/drive/folders {name, parentId?} */
+  async function onDriveCreateFolder(req, res, accountId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
+    const raw = await readJson(req)
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+    const folder = driveStore.createFolder({ accountId, name: body.name, parentId: body.parentId })
+    sendJson(res, 200, { ok: true, folder })
+  }
+
+  /** 改名 / 移动文件夹：PATCH /accounts/:acc/drive/folders/:fid {name?, parentId?} */
+  async function onDriveUpdateFolder(req, res, accountId, rawFolderId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
+    const folderId = decodePathId(rawFolderId, 'folder_not_found', '文件夹不存在')
+
+    const raw = await readJson(req)
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+    const changes = Object.create(null)
+    if (hasOwn(body, 'name')) changes.name = body.name
+    if (hasOwn(body, 'parentId')) changes.parentId = body.parentId
+
+    const folder = driveStore.updateFolder({ accountId, folderId, changes })
+    sendJson(res, 200, { ok: true, folder })
+  }
+
+  /** 删文件夹：DELETE /accounts/:acc/drive/folders/:fid?mode=move|purge（默认 move） */
+  function onDriveDeleteFolder(req, res, url, accountId, rawFolderId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
+    const folderId = decodePathId(rawFolderId, 'folder_not_found', '文件夹不存在')
+    const result = driveStore.deleteFolder({
+      accountId,
+      folderId,
+      mode: url.searchParams.get('mode') ?? 'move',
+    })
+    sendJson(res, 200, { ok: true, ...result })
+  }
+
+  /**
+   * 上传：POST /accounts/:acc/drive/files，body 是裸字节，文件名走 x-file-name（URL 编码）、
+   * 目标文件夹走可选的 x-folder-id。和聊天 /upload 同一个思路，只是落进网盘。
+   */
+  async function onDriveUpload(req, res, accountId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
 
     const name = fileNameOf(req.headers['x-file-name'])
     if (!name) {
       throw new RelayError(400, 'missing_file_name', '缺少 x-file-name 请求头（文件名要 URL 编码）')
     }
 
+    // 先看 Content-Length：能提前拒绝就别把几百 MB 收完再说超限
     const declared = Number(req.headers['content-length'])
-    const row = await cloudStore.upload({
+    if (Number.isFinite(declared) && declared > driveStore.limits.maxBytes) {
+      throw new RelayError(413, 'too_large', `文件超过网盘单文件上限（${formatBytes(driveStore.limits.maxBytes)}）`)
+    }
+
+    const file = await driveStore.upload({
       stream: req,
-      groupId,
-      accountId: auth.accountId,
-      name: cleanFileName(name),
+      accountId,
+      name,
+      folderId: fileNameOf(req.headers['x-folder-id']) || null,
+      uploader: driveUploaderOf(auth, req),
+      uploaderRole: auth.role,
       declaredBytes: Number.isFinite(declared) ? declared : undefined,
     })
-
-    sendJson(res, 200, {
-      ok: true,
-      id: row.id,
-      name: row.name,
-      size: row.size,
-      mime: row.mime,
-      uploadedAt: row.uploadedAt,
-      expiresAt: row.expiresAt,
-    })
-  }
-
-  /** 列表：GET /accounts/:id/groups/:groupId/files → 按上传时间倒序 + 已用额度。 */
-  function onCloudList(req, res, accountId, groupId) {
-    const auth = requireAuth(req)
-    // 已解散的群也允许看：文件要留到自然过期，人得能取走
-    requireCloudMember(auth, accountId, groupId, { allowDeleted: true })
-
-    sendJson(res, 200, {
-      ok: true,
-      files: cloudStore.list(groupId),
-      usedBytes: cloudStore.usedBytes(groupId),
-      quotaBytes: cloudStore.limits.quotaBytes,
-    })
+    sendJson(res, 200, { ok: true, file })
   }
 
   /**
-   * 下载：GET /accounts/:id/groups/:groupId/files/:fileId[?token=]
+   * 聊天文件入盘：POST /accounts/:acc/drive/import {sourceFileId, folderId?}
    *
-   * token 走头或 query 都认——客户端下载是浏览器 <a download> / 直接跳转，加不了请求头。
+   * 只接受本账号的聊天附件（ownerAccountId === :acc）且未过期；服务端复制字节成新网盘
+   * 文件（新 id），客户端零流量；**不产生消息**。错码：source_not_found / source_forbidden。
    */
-  function onCloudDownload(req, res, url, accountId, groupId, rawFileId) {
-    const auth = requireAuthAnywhere(req, url)
-    requireCloudMember(auth, accountId, groupId, { allowDeleted: true })
+  async function onDriveImport(req, res, accountId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
 
-    let fileId
-    try {
-      fileId = decodeURIComponent(rawFileId)
-    } catch {
-      throw new RelayError(404, 'file_not_found', '文件不存在')
+    const body = await readJson(req)
+    const sourceFileId = String(body?.sourceFileId ?? '').trim()
+    if (!sourceFileId) throw new RelayError(400, 'invalid_source', '缺少 sourceFileId')
+
+    const source = fileStore.get(sourceFileId)
+    if (!source) throw new RelayError(404, 'source_not_found', '聊天文件不存在或已过期')
+    if (source.ownerAccountId !== accountId) {
+      throw new RelayError(403, 'source_forbidden', '不能把别人账号的聊天文件保存到网盘')
+    }
+    // 过期按元数据判：清扫 10 分钟才跑一轮，别让过期文件在这中间还能入盘
+    if (source.buffered && Number.isFinite(source.expiresAt) && now() > source.expiresAt) {
+      fileStore.remove(sourceFileId)
+      throw new RelayError(404, 'source_not_found', '聊天文件不存在或已过期')
+    }
+    const sourcePath = fileStore.pathOf(source)
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      fileStore.remove(sourceFileId)
+      throw new RelayError(404, 'source_not_found', '聊天文件不存在或已过期')
     }
 
-    const row = cloudStore.get(groupId, fileId)
-    if (!row) throw new RelayError(404, 'file_not_found', '文件不存在')
-
-    // 过期按元数据判：清扫每 10 分钟才跑，别让过期文件在这 10 分钟里还能下
-    if (Number.isFinite(row.expiresAt) && now() >= row.expiresAt) {
-      cloudStore.remove(groupId, fileId)
-      throw new RelayError(404, 'file_expired', '文件已过期')
-    }
-
-    const blob = cloudStore.pathOf(row)
-    if (!blob || !fs.existsSync(blob)) {
-      // 元数据还在、文件没了：别让它一直是个 404 幽灵
-      cloudStore.remove(groupId, fileId)
-      throw new RelayError(404, 'file_not_found', '文件不存在')
-    }
-
-    const stream = fs.createReadStream(blob)
-    stream.on('error', (err) => {
-      log(`读取群文件失败（${fileId}）：${err.message}`)
-      res.destroy()
+    const file = await driveStore.upload({
+      stream: fs.createReadStream(sourcePath),
+      accountId,
+      name: source.name,
+      folderId: body?.folderId ?? null,
+      uploader: driveUploaderOf(auth, req),
+      uploaderRole: auth.role,
+      declaredBytes: source.size,
     })
-    res.on('close', () => stream.destroy())
-
-    res.writeHead(200, {
-      'Content-Type': row.mime || 'application/octet-stream',
-      'Content-Length': row.size,
-      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(row.name)}`,
-      'Cache-Control': 'private, no-store',
-      'Access-Control-Expose-Headers': 'Content-Disposition',
-    })
-    stream.pipe(res)
+    sendJson(res, 200, { ok: true, file })
   }
 
-  /** 删除：上传者本人或群主才能删（别的人不能替人清文件）。 */
-  async function onCloudDelete(req, res, accountId, groupId, rawFileId) {
-    const auth = requireAuth(req)
-    const group = requireCloudMember(auth, accountId, groupId)
+  /**
+   * 下载：GET /accounts/:acc/drive/files/:id[?token=]
+   *
+   * token 走头或 query 都认——客户端下载是浏览器 <a download> / 直接跳转，加不了请求头。
+   * 网盘文件不过期、下载不删。
+   */
+  function onDriveDownload(req, res, url, accountId, rawFileId) {
+    const auth = requireAuthAnywhere(req, url)
+    requireOwnAccount(auth, accountId)
+    const fileId = decodePathId(rawFileId, 'file_not_found', '文件不存在')
 
-    let fileId
-    try {
-      fileId = decodeURIComponent(rawFileId)
-    } catch {
+    const row = driveStore.getRawFile(fileId)
+    if (!row) throw new RelayError(404, 'file_not_found', '文件不存在')
+    if (row.account_id !== accountId) throw new RelayError(403, 'forbidden_owner', '不属于你的文件')
+
+    const blob = driveStore.pathOfRow(row)
+    if (!blob || !fs.existsSync(blob)) {
+      // 元数据还在、文件没了：顺手清掉幽灵行
+      driveStore.forgetFile(fileId)
       throw new RelayError(404, 'file_not_found', '文件不存在')
     }
+    streamBlob(res, blob, row, '网盘文件')
+  }
 
-    const row = cloudStore.get(groupId, fileId)
-    if (!row) throw new RelayError(404, 'file_not_found', '文件不存在')
-    if (row.accountId !== auth.accountId && group.ownerAccountId !== auth.accountId) {
-      throw new RelayError(403, 'forbidden_owner', '只有上传者本人或群主能删')
+  /** 改名 / 移动文件：PATCH /accounts/:acc/drive/files/:id {name?, folderId?} */
+  async function onDriveUpdateFile(req, res, accountId, rawFileId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
+    const fileId = decodePathId(rawFileId, 'file_not_found', '文件不存在')
+
+    const raw = await readJson(req)
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+    const changes = Object.create(null)
+    if (hasOwn(body, 'name')) changes.name = body.name
+    if (hasOwn(body, 'folderId')) changes.folderId = body.folderId
+
+    const file = driveStore.updateFile({ accountId, fileId, changes })
+    sendJson(res, 200, { ok: true, file })
+  }
+
+  /** 删文件：DELETE /accounts/:acc/drive/files/:id；已分享的消息由客户端显示「文件已删除」。 */
+  function onDriveDeleteFile(req, res, accountId, rawFileId) {
+    const auth = requireAuth(req)
+    requireOwnAccount(auth, accountId)
+    const fileId = decodePathId(rawFileId, 'file_not_found', '文件不存在')
+    if (!driveStore.deleteFile(accountId, fileId)) {
+      throw new RelayError(404, 'file_not_found', '文件不存在')
     }
-
-    cloudStore.remove(groupId, fileId)
     sendJson(res, 200, { ok: true, id: fileId })
   }
 
@@ -1693,7 +1855,7 @@ export function createRelay({
   function close() {
     // 清清扫定时器与待删定时器，别让它们在测试里乱删后面实例的文件
     fileStore.dispose()
-    cloudStore.dispose()
+    driveStore.dispose()
     for (const conn of conns.values()) {
       try {
         conn.res.end()
@@ -1705,5 +1867,5 @@ export function createRelay({
     return new Promise((resolve) => server.close(() => resolve()))
   }
 
-  return { server, store, cloudStore, listen, close, config }
+  return { server, store, driveStore, listen, close, config }
 }

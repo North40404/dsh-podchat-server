@@ -29,15 +29,13 @@ export const DEFAULTS = Object.freeze({
   /** 缓冲区文件多久后清理（毫秒） */
   fileBufferTtlMs: 60 * 60 * 1000,
   /**
-   * 云端群文件（P4.3）：用户主动传进群里的长期文件（像 QQ 群文件）。
-   * 和「聊天里发的附件」不同，它不跟消息条数/漫游窗口走，固定 groupCloudFileTtlDays 天过期。
+   * 账号网盘（协议 3）：以 relay accountId 为单位的长期文件柜；
+   * 元数据在 SQLite（data/drive.db），字节在 data/drive/<accountId>/。
    */
-  /** 单个云端群文件上限（字节） */
-  groupCloudFileMaxBytes: 100 * 1024 * 1024,
-  /** 每个群的云端文件总量上限（字节） */
-  groupCloudQuotaBytes: 500 * 1024 * 1024,
-  /** 云端群文件保留天数（固定过期，不跟消息走） */
-  groupCloudFileTtlDays: 30,
+  /** 网盘单文件上限（字节） */
+  driveFileMaxBytes: 100 * 1024 * 1024,
+  /** 每个账号的网盘总量上限（字节，默认 1 GB） */
+  driveQuotaBytes: 1024 * 1024 * 1024,
   roaming: { days: 7, messages: 500 },
   /** 群聊保留参数：独立配置；没写就与 roaming 相同（只调私聊不会连带改群） */
   groupRoaming: { days: 7, messages: 500 },
@@ -47,7 +45,7 @@ export const DEFAULTS = Object.freeze({
  * 后加的配置项（老 relay.json 里没有）：加载时发现缺字段就补默认值写回去，
  * 让部署者在文件里看得见这些旋钮。
  */
-const ADDED_KEYS = ['groupCloudFileMaxBytes', 'groupCloudQuotaBytes', 'groupCloudFileTtlDays']
+const ADDED_KEYS = ['driveFileMaxBytes', 'driveQuotaBytes']
 
 /**
  * 配置类型校验：写错就启动失败，并说清楚是哪个字段、该怎么写。
@@ -91,19 +89,17 @@ function validateConfig(cfg, file) {
     '不能大于 fileMaxBytes（否则所有文件都会进永久区，缓冲逻辑等于关掉）',
   )
 
-  // ── 云端群文件 ──
-  check('groupCloudFileMaxBytes', Number.isInteger(cfg.groupCloudFileMaxBytes) && cfg.groupCloudFileMaxBytes > 0,
+  // ── 账号网盘 ──
+  check('driveFileMaxBytes', Number.isInteger(cfg.driveFileMaxBytes) && cfg.driveFileMaxBytes > 0,
     '必须是正整数（字节，不加引号），例如 104857600')
-  check('groupCloudQuotaBytes', Number.isInteger(cfg.groupCloudQuotaBytes) && cfg.groupCloudQuotaBytes > 0,
-    '必须是正整数（字节，不加引号），例如 524288000')
-  check('groupCloudFileTtlDays', Number.isInteger(cfg.groupCloudFileTtlDays) && cfg.groupCloudFileTtlDays > 0,
-    '必须是正整数（天，不加引号），例如 30')
-  // 单文件上限超过单群总量时，配额永远轮不到生效——八成是单位或数量级写错了
+  check('driveQuotaBytes', Number.isInteger(cfg.driveQuotaBytes) && cfg.driveQuotaBytes > 0,
+    '必须是正整数（字节，不加引号），例如 1073741824')
+  // 单文件上限超过账号总量时，配额永远轮不到生效——八成是单位或数量级写错了
   check(
-    'groupCloudFileMaxBytes',
-    !Number.isInteger(cfg.groupCloudFileMaxBytes) || !Number.isInteger(cfg.groupCloudQuotaBytes) ||
-      cfg.groupCloudFileMaxBytes <= cfg.groupCloudQuotaBytes,
-    '不能大于 groupCloudQuotaBytes（否则单文件上限先挡、配额永远不生效）',
+    'driveFileMaxBytes',
+    !Number.isInteger(cfg.driveFileMaxBytes) || !Number.isInteger(cfg.driveQuotaBytes) ||
+      cfg.driveFileMaxBytes <= cfg.driveQuotaBytes,
+    '不能大于 driveQuotaBytes（否则单文件上限先挡、配额永远不生效）',
   )
 
   if (problems.length > 0) {

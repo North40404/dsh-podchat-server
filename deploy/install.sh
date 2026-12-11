@@ -9,14 +9,14 @@ PORT="8800"
 
 # 1. Node 检查
 if ! command -v node >/dev/null 2>&1; then
-  echo "未找到 node。先装 Node 20："
-  echo "  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -"
+  echo "未找到 node。先装 Node 24："
+  echo "  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -"
   echo "  sudo apt-get install -y nodejs"
   exit 1
 fi
 NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "Node 版本过低：$(node -v)，需要 20 及以上"
+if [ "$NODE_MAJOR" -lt 24 ]; then
+  echo "Node 版本过低：$(node -v)，需要 24 及以上"
   exit 1
 fi
 

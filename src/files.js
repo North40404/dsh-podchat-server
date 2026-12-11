@@ -7,8 +7,8 @@
 //   incoming/<id>.part  正在接收的临时文件：写完 rename 走，失败就删
 //
 // 这里只管「聊天里发的附件」，它们跟消息同寿命（消息被漫游窗口挤掉时一起删）。
-// 云端群文件（用户主动传进群的长期文件，固定 30 天）是另一套生命周期，
-// 在 cloud-files.js；两边共用本文件的接收/命名/mime 这几个公共函数。
+// 账号网盘（长期文件，手动删除）是另一套存储，在 drive.js / drive-db.js；
+// 两边共用本文件的接收/命名/mime 这几个公共函数。
 //
 // 为什么先写 incoming/ 再 rename：崩溃时不会把半截文件当成完整文件；
 // 也不会让清理逻辑误判一个正在写入的 blob（buffer/ 里出现的东西一定是完整的）。
@@ -282,7 +282,7 @@ export function createFileStore({
    * 上传归属（scope）。
    *
    * 这一轮只做「记住」：/upload 带 x-file-scope 就原样存下来，供以后按 scope 清理。
-   * 云端群文件（P4.3）是另一套存储（cloud-files.js），不走这里；
+   * 账号网盘（drive.js）是另一套存储，不走这里；
    * 群聊里聊到的附件仍然跟群消息同寿命（被挤掉时一起删）。
    */
   function setScope(id, scope) {

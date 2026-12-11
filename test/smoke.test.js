@@ -185,7 +185,8 @@ test('GET /info 不鉴权', async () => {
   try {
     const r = await get(base, '/info')
     assert.equal(r.status, 200)
-    assert.equal(r.body.protocol, 2)
+    // 协议 3：新增账号网盘、删除云端群文件接口
+    assert.equal(r.body.protocol, 3)
     assert.equal(r.body.name, 'test')
     assert.equal(r.body.registrationOpen, true)
   } finally {

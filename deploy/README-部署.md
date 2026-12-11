@@ -24,10 +24,10 @@
 ## 一、准备
 
 ```bash
-# 服务器上装 Node 20
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# 服务器上装 Node 24
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
-node -v        # 应 ≥ v20
+node -v        # 应 ≥ v24
 ```
 
 ## 二、上传并安装

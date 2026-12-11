@@ -12,6 +12,8 @@
   "fileMaxBytes": 104857600,
   "fileBufferBytes": 10485760,
   "fileBufferTtlMs": 3600000,
+  "driveFileMaxBytes": 104857600,
+  "driveQuotaBytes": 1073741824,
   "roaming": {
     "days": 7,
     "messages": 500
